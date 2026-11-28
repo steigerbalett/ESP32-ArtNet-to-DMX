@@ -93,6 +93,17 @@ WIFI MODE SELECTION:
   or send "reset-wifi\n" via Serial. The device will reboot into 
   the Captive Portal again. 
 
+DEVICE PASSWORD (min. 8 characters, set in the portal):
+
+    • protects OTA updates (ArduinoOTA). Without a password OTA is switched off,
+      e.g. after updating from an older version: open the portal (BOOT > 3 s) or
+      send "set-password <password>" via Serial, then reboot.
+    • is the WiFi password of the access point in WIFI_MODE_AP.
+
+  If the WiFi connection fails later (router off, power cut), the settings are kept
+  and the device tries again every 30 s. The portal opens by itself only if the
+  network was never reached after the setup (e.g. wrong WiFi password).
+
 
 -------
 

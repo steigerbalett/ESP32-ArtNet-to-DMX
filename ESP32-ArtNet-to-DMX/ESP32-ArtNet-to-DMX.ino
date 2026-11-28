@@ -32,6 +32,17 @@
   or send "reset-wifi\n" via Serial. The device will reboot into
   the Captive Portal again.
 
+  DEVICE PASSWORD (min. 8 characters, set in the portal):
+    • protects OTA updates (ArduinoOTA, port 3232). Without a
+      password OTA is switched off.
+    • is the WiFi password of the access point in WIFI_MODE_AP.
+  Serial: "set-password <password>" changes it, then reboot.
+
+  If the WiFi connection fails (router off, power cut) the stored
+  settings are kept and the device tries again; the portal opens
+  automatically only if the network was never reached after the
+  setup (e.g. wrong password typed).
+
 */
 
 #include <Arduino.h>
@@ -162,6 +173,34 @@ String loadStaPassword() {
   return s;
 }
 
+// device password: OTA and the access point in WIFI_MODE_AP (min. 8 characters, WPA2)
+String loadDevicePassword() {
+  prefs.begin("wificonf", true);
+  String s = prefs.getString("devpw", "");
+  prefs.end();
+  return s.length() >= 8 ? s : String();
+}
+
+void saveDevicePassword(const String& pw) {
+  prefs.begin("wificonf", false);
+  prefs.putString("devpw", pw);
+  prefs.end();
+}
+
+// true once the stored network was reached: from then on a failed connect keeps the settings
+bool loadStaVerified() {
+  prefs.begin("wificonf", true);
+  bool v = prefs.getBool("verified", false);
+  prefs.end();
+  return v;
+}
+
+void saveStaVerified(bool v) {
+  prefs.begin("wificonf", false);
+  prefs.putBool("verified", v);
+  prefs.end();
+}
+
 void clearWifiConfig() {
   prefs.begin("wificonf", false);
   prefs.clear();
@@ -215,6 +254,8 @@ static const char PORTAL_HTML[] PROGMEM = R"rawhtml(
       <label>Password</label>
       <input type="password" name="pw" autocomplete="off" placeholder="(leave blank if open network)">
     </div>
+    <label>Device password (OTA update, access point)</label>
+    <input type="password" name="devpw" minlength="8" maxlength="63" required autocomplete="new-password" placeholder="min. 8 characters">
     <button type="submit">Save &amp; Restart</button>
   </form>
 </div>
@@ -253,6 +294,14 @@ void handlePortalSave() {
   String mode = portalServer.arg("mode");
   String ssid = portalServer.arg("ssid");
   String pw   = portalServer.arg("pw");
+  String devpw = portalServer.arg("devpw");
+
+  if (devpw.length() < 8 || devpw.length() > 63) {
+    portalServer.send(400, "text/plain", "Device password: 8 to 63 characters");
+    return;
+  }
+  saveDevicePassword(devpw);
+  saveStaVerified(false);
 
   if (mode == "ap") {
     saveWifiMode(MODE_AP);
@@ -328,6 +377,13 @@ bool connectWiFi(const String& ssid, const String& pw, unsigned long timeoutMs =
 // ═══════════════════════════════════════════════════════════════
 
 void setupOTA() {
+  String devpw = loadDevicePassword();
+  if (!devpw.length()) {
+    // without a password anyone in the network could flash a firmware
+    Serial.println("[OTA] disabled: no device password (portal or Serial \"set-password <pw>\")");
+    return;
+  }
+  ArduinoOTA.setPassword(devpw.c_str());
   ArduinoOTA.setHostname(dynamicName);
   ArduinoOTA.onStart([]() {
     String type = (ArduinoOTA.getCommand() == U_FLASH) ? "Sketch" : "Filesystem";
@@ -558,19 +614,37 @@ void setup() {
   if (storedMode == MODE_STA) {
     String ssid = loadStaSsid();
     String pw   = loadStaPassword();
-    if (ssid.length() == 0 || !connectWiFi(ssid, pw)) {
-      Serial.println("[WiFi] Credentials failed – launching portal.");
-      clearWifiConfig();
+    if (ssid.length() == 0) {
       runCaptivePortal();
       return;
     }
+    if (!connectWiFi(ssid, pw)) {
+      if (!loadStaVerified()) {
+        // network never reached since the setup: probably a typing error, settings can be entered again
+        Serial.println("[WiFi] Credentials failed – launching portal.");
+        clearWifiConfig();
+        runCaptivePortal();
+        return;
+      }
+      // known network not reachable (router off, power cut): keep the settings, try again
+      Serial.println("[WiFi] Network not reachable – settings kept, restarting in 30 s");
+      delay(30000);
+      ESP.restart();
+    }
+    if (!loadStaVerified()) saveStaVerified(true);
   }
 
   // ── MODE_AP ──────────────────────────────────────────────────
   if (storedMode == MODE_AP) {
     WiFi.mode(WIFI_AP);
     WiFi.softAPConfig(AP_IP, AP_IP, AP_SUBNET);
-    WiFi.softAP(dynamicName);  // open AP, no password
+    String devpw = loadDevicePassword();
+    if (devpw.length()) {
+      WiFi.softAP(dynamicName, devpw.c_str());   // WPA2 with the device password
+    } else {
+      WiFi.softAP(dynamicName);                  // older setup without password: open, set one in the portal
+      Serial.println("[AP] WARNING: open access point, set a device password (portal or \"set-password\")");
+    }
     Serial.println("[AP] SSID: " + String(dynamicName));
     Serial.println("[AP] IP:   " + WiFi.softAPIP().toString());
   }
@@ -629,6 +703,14 @@ void loop() {
       clearWifiConfig();
       delay(500);
       ESP.restart();
+    } else if (cmd.startsWith("set-password ")) {
+      String npw = cmd.substring(13);
+      if (npw.length() >= 8 && npw.length() <= 63) {
+        saveDevicePassword(npw);
+        Serial.println("[Serial] Device password saved, active after reboot.");
+      } else {
+        Serial.println("[Serial] Device password: 8 to 63 characters.");
+      }
     } else if (cmd == "rdm-list") {
       printRdmDeviceList();
     }
