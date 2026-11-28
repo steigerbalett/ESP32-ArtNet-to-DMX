@@ -63,7 +63,9 @@ jobs:
       # The patch replaces those three calls with uart_ll_enable_bus_clock() /
       # uart_ll_reset_register() behind an IDF version guard so the library
       # still compiles on older IDF versions as well.
-      - name: Patch esp_dmx – IDF 5.3+ uart.c compatibility
+      # ESP-IDF 6 (Arduino ESP32 Core 4.x) moved soc/uart_periph.h to
+      # hal/uart_periph.h, also handled by the patch (Core 3.3 and 4.0 build).
+      - name: Patch esp_dmx – IDF 5.3+ / IDF 6 uart.c compatibility
         run: |
           patch -p1 \
             --directory="${HOME}/Arduino/libraries/esp_dmx" \
