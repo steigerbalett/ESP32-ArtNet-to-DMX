@@ -88,6 +88,9 @@ const int maxUniverses  = 2;
 
 // RDM discovery interval (ms)
 const unsigned long RDM_DISCOVERY_INTERVAL = 15000;
+// The discovery uses the DMX line for a while (DMX output pauses, ArtNet frames queue up),
+// so it only runs when no ArtNet frame came for this time (ms). Serial "rdm-discover" runs it at once.
+const unsigned long RDM_DISCOVERY_IDLE = 10000;
 
 // Maximum RDM devices per port
 const int RDM_MAX_DEVICES = 32;
@@ -131,7 +134,11 @@ volatile bool dmxUpdateB = false;
 ArtnetWifi artnet;
 
 unsigned long lastRdmDiscovery = 0;
+unsigned long lastArtnetFrame = 0;
 bool rdmInitDone = false;
+bool rdmDiscoverNow = false;
+
+uint8_t wifiMode = 255;   // read from NVS once in setup(), not in every loop pass
 
 char dynamicName[32] = "ESP-ArtNet-XXXXXX";
 
@@ -551,6 +558,7 @@ void onArtNetFrame(uint16_t universe, uint16_t numberOfChannels,
                    uint8_t sequence, uint8_t* dmxData) {
   uint16_t idx = universe - (uint16_t)startUniverse;
   if (idx >= (uint16_t)maxUniverses) return;
+  lastArtnetFrame = millis();
   uint16_t channels = min((uint16_t)(DMX_PACKET_SIZE - 1), numberOfChannels);
   if (universe == (uint16_t)startUniverse) {
     memcpy((void*)&dataA[1], dmxData, channels);
@@ -586,6 +594,7 @@ void setup() {
 
   // ── Determine WiFi mode ──────────────────────────────────────
   uint8_t storedMode = loadWifiMode();
+  wifiMode = storedMode;
   bool forcePortal   = (storedMode == 255);  // 255 = never configured
 
   // BOOT button long-press (> 3 s) → force captive portal
@@ -686,6 +695,7 @@ void setup() {
 
   Serial.println("\n=== System ready ===");
   Serial.println("Tip: Send \"reset-wifi\" via Serial to re-open the config portal.");
+  Serial.println("RDM discovery runs every 15 s while no ArtNet arrives, \"rdm-discover\" runs it now.");
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -713,10 +723,12 @@ void loop() {
       }
     } else if (cmd == "rdm-list") {
       printRdmDeviceList();
+    } else if (cmd == "rdm-discover") {
+      rdmDiscoverNow = true;
     }
   }
 
-  uint8_t storedMode = loadWifiMode();
+  uint8_t storedMode = wifiMode;
 
   // ── WiFi reconnect (STA only) ────────────────────────────────
   if (storedMode == MODE_STA && WiFi.status() != WL_CONNECTED) {
@@ -758,8 +770,11 @@ void loop() {
     dmx_send(dmxPortB);
   }
 
-  // ── Periodic RDM discovery ───────────────────────────────────
-  if (rdmInitDone && millis() - lastRdmDiscovery > RDM_DISCOVERY_INTERVAL) {
+  // ── Periodic RDM discovery (only while no ArtNet show runs) ──
+  bool artnetIdle = (lastArtnetFrame == 0 || millis() - lastArtnetFrame > RDM_DISCOVERY_IDLE);
+  if (rdmInitDone && (rdmDiscoverNow ||
+                      (artnetIdle && millis() - lastRdmDiscovery > RDM_DISCOVERY_INTERVAL))) {
+    rdmDiscoverNow = false;
     lastRdmDiscovery = millis();
     rdmDiscoverPort(dmxPortA, rdmDevicesA, rdmCountA, "Port A");
     rdmDiscoverPort(dmxPortB, rdmDevicesB, rdmCountB, "Port B");

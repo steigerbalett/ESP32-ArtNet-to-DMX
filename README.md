@@ -104,6 +104,13 @@ DEVICE PASSWORD (min. 8 characters, set in the portal):
   and the device tries again every 30 s. The portal opens by itself only if the
   network was never reached after the setup (e.g. wrong WiFi password).
 
+RDM DISCOVERY:
+
+  The search for RDM devices runs at start and then every 15 s, but only while
+  no ArtNet frame came for 10 s: during the search the DMX line is busy and the
+  lights would flicker in a running show. Send "rdm-discover" via Serial to
+  search at once, "rdm-list" shows the devices found.
+
 
 -------
 
