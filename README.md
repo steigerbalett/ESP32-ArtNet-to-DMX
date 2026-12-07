@@ -81,7 +81,9 @@ WIFI MODE SELECTION:
   http://192.168.4.1) to choose: 
 
     • WIFI_MODE_STA  – Connect to an existing WiFi network. 
-                       Enter SSID + password in the portal. 
+                       Pick the network from the list (or type
+                       its name) and enter the password. An empty
+                       device password keeps the saved one. 
 
     • WIFI_MODE_AP   – ESP32 acts as its own Access Point. 
                        No external router needed. 

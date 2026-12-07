@@ -243,6 +243,14 @@ static const char PORTAL_HTML[] PROGMEM = R"rawhtml(
   button{margin-top:24px;width:100%;padding:12px;background:#01696f;color:#fff;
          border:none;border-radius:8px;font-size:1rem;cursor:pointer}
   button:hover{background:#0c4e54}
+  .hint{color:#888;font-size:.8rem;margin-top:6px}
+  #nets{margin-top:8px;max-height:220px;overflow-y:auto}
+  .net{display:flex;justify-content:space-between;width:100%;margin:4px 0 0;padding:10px 12px;
+       background:#2a2a2a;border:1px solid #444;border-radius:8px;color:#eee;font-size:.95rem;text-align:left}
+  .net:hover,.net.sel{border-color:#4f98a3;background:#22393b}
+  .net span{color:#888;font-size:.8rem;white-space:nowrap;margin-left:8px}
+  .show{display:flex;align-items:center;gap:8px;margin-top:10px;color:#aaa;font-size:.85rem}
+  .show input{width:auto}
 </style>
 </head>
 <body>
@@ -250,30 +258,55 @@ static const char PORTAL_HTML[] PROGMEM = R"rawhtml(
   <h1>ESP32 ArtNet &#8594; DMX</h1>
   <p class="sub">WiFi Configuration &mdash; <span id="dn"></span></p>
   <form method="POST" action="/save">
-    <label>WiFi Mode</label>
+    <label for="modeSelect">WiFi Mode</label>
     <select name="mode" id="modeSelect" onchange="toggleSta()">
-      <option value="sta">Station (STA) &ndash; connect to existing network</option>
-      <option value="ap">Access Point (AP) &ndash; standalone, no router needed</option>
+      <option value="sta">Join my WiFi (Station)</option>
+      <option value="ap">Own WiFi, no router (Access Point)</option>
     </select>
     <div id="staFields">
-      <label>Network SSID</label>
-      <input type="text" name="ssid" id="ssid" autocomplete="off" placeholder="My WiFi Network">
-      <label>Password</label>
-      <input type="password" name="pw" autocomplete="off" placeholder="(leave blank if open network)">
+      <label for="ssid">Network (SSID)</label>
+      <div id="nets"><p class="hint">Searching for networks &hellip;</p></div>
+      <input type="text" name="ssid" id="ssid" autocomplete="off" placeholder="or type the name" style="margin-top:8px">
+      <label for="pw">WiFi password</label>
+      <input type="password" name="pw" id="pw" autocomplete="off" placeholder="(leave blank if open network)">
     </div>
-    <label>Device password (OTA update, access point)</label>
-    <input type="password" name="devpw" minlength="8" maxlength="63" required autocomplete="new-password" placeholder="min. 8 characters">
+    <label for="devpw">Device password (OTA update, access point)</label>
+    <input type="password" name="devpw" id="devpw" minlength="8" maxlength="63" autocomplete="new-password" placeholder="min. 8 characters">
+    <p class="hint" id="devhint"></p>
+    <label class="show"><input type="checkbox" onchange="showPw(this.checked)"> Show passwords</label>
     <button type="submit">Save &amp; Restart</button>
   </form>
 </div>
 <script>
+  var hasDevPw=%HASDEVPW%;
   document.getElementById('dn').textContent='%DEVNAME%';
+  var dp=document.getElementById('devpw');
+  if(hasDevPw){dp.placeholder='saved, leave empty to keep it';
+    document.getElementById('devhint').textContent='A device password is set. Type a new one only to change it.';}
+  else dp.required=true;
   function toggleSta(){
     var s=document.getElementById('modeSelect').value==='sta';
-    document.getElementById('staFields').style.opacity=s?'1':'.35';
+    document.getElementById('staFields').style.display=s?'':'none';
     document.getElementById('ssid').required=s;
   }
-  toggleSta();
+  function showPw(on){['pw','devpw'].forEach(function(i){document.getElementById(i).type=on?'text':'password';});}
+  function esc(t){return String(t).replace(/[&<>"']/g,function(c){return '&#'+c.charCodeAt(0)+';';});}
+  function pick(b,n){document.getElementById('ssid').value=n;
+    [].forEach.call(document.querySelectorAll('.net'),function(x){x.classList.remove('sel');});
+    b.classList.add('sel');document.getElementById('pw').focus();}
+  function scan(tries){
+    fetch('/scan').then(function(r){return r.json();}).then(function(d){
+      if(d.running){if(tries>0)setTimeout(function(){scan(tries-1);},1500);return;}
+      var el=document.getElementById('nets');
+      if(!d.nets.length){el.innerHTML='<p class="hint">No networks found. Type the name below.</p>';return;}
+      el.innerHTML='';
+      d.nets.forEach(function(n){
+        var b=document.createElement('button');b.type='button';b.className='net';
+        b.innerHTML=esc(n.ssid)+'<span>'+(n.rssi>-60?'strong':n.rssi>-75?'good':'weak')+(n.lock?' &#128274;':'')+'</span>';
+        b.onclick=function(){pick(b,n.ssid);};el.appendChild(b);});
+    }).catch(function(){document.getElementById('nets').innerHTML='<p class="hint">Network list not available. Type the name below.</p>';});
+  }
+  toggleSta();scan(10);
 </script>
 </body>
 </html>
@@ -285,16 +318,44 @@ static const char SAVED_HTML[] PROGMEM = R"rawhtml(
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Saved</title>
 <style>body{font-family:system-ui,sans-serif;background:#111;color:#eee;
-display:flex;justify-content:center;align-items:center;min-height:100vh;text-align:center}
-h1{font-size:1.4rem;margin-bottom:8px}p{color:#888}</style></head>
-<body><div><h1>&#10003; Settings saved</h1><p>The device is restarting&#8230;</p></div></body>
+display:flex;justify-content:center;align-items:center;min-height:100vh;padding:16px}
+div{max-width:420px}h1{font-size:1.4rem;margin-bottom:8px;text-align:center}p{color:#aaa;margin:10px 0;line-height:1.4}
+b{color:#eee}</style></head>
+<body><div><h1>&#10003; Settings saved</h1><p style="text-align:center">The device is restarting&#8230;</p>
+%NEXT%
+<p>To change these settings later, hold the <b>BOOT</b> button for 3 seconds: this setup page opens again.</p></div></body>
 </html>
 )rawhtml";
 
 void handlePortalRoot() {
   String page = FPSTR(PORTAL_HTML);
   page.replace("%DEVNAME%", String(dynamicName));
+  page.replace("%HASDEVPW%", loadDevicePassword().length() ? "true" : "false");
   portalServer.send(200, "text/html", page);
+}
+
+// network list for the setup page: {"running":true} while the scan is busy
+void handlePortalScan() {
+  int n = WiFi.scanComplete();
+  if (n == WIFI_SCAN_RUNNING) { portalServer.send(200, "application/json", "{\"running\":true}"); return; }
+  if (n < 0) { WiFi.scanNetworks(true); portalServer.send(200, "application/json", "{\"running\":true}"); return; }
+  String json = "{\"running\":false,\"nets\":[";
+  int shown = 0;
+  for (int i = 0; i < n && shown < 20; i++) {
+    String ssid = WiFi.SSID(i);
+    if (!ssid.length()) continue;
+    bool dup = false;                                    // one entry per name, the strongest comes first
+    for (int j = 0; j < i; j++) if (WiFi.SSID(j) == ssid) { dup = true; break; }
+    if (dup) continue;
+    ssid.replace("\\", "\\\\"); ssid.replace("\"", "\\\"");
+    if (shown++) json += ',';
+    json += "{\"ssid\":\"" + ssid + "\",\"rssi\":" + String(WiFi.RSSI(i)) +
+            ",\"lock\":" + (WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "false" : "true") + "}";
+  }
+  json += "]}";
+  WiFi.scanDelete();
+  WiFi.scanNetworks(true);                               // fresh list for the next request
+  portalServer.send(200, "application/json", json);
 }
 
 void handlePortalSave() {
@@ -303,6 +364,7 @@ void handlePortalSave() {
   String pw   = portalServer.arg("pw");
   String devpw = portalServer.arg("devpw");
 
+  if (devpw.length() == 0 && loadDevicePassword().length()) devpw = loadDevicePassword();   // empty = keep
   if (devpw.length() < 8 || devpw.length() > 63) {
     portalServer.send(400, "text/plain", "Device password: 8 to 63 characters");
     return;
@@ -317,7 +379,21 @@ void handlePortalSave() {
     saveWifiMode(MODE_STA);
   }
 
-  portalServer.send(200, "text/html", FPSTR(SAVED_HTML));
+  // tell how to reach the device after the restart
+  String page = FPSTR(SAVED_HTML);
+  String next;
+  if (mode == "ap") {
+    next = "<p>Connect to the WiFi <b>" + String(dynamicName) + "</b> with the device password. "
+           "Send ArtNet to <b>192.168.4.1</b>.</p>";
+  } else {
+    String n = ssid; n.replace("<", "&lt;");
+    next = "<p>The device now joins <b>" + n + "</b>. Reconnect this phone or computer to that network. "
+           "The device is then <b>" + String(dynamicName) + ".local</b>; its IP address is also shown in your router. "
+           "ArtNet controllers find it by ArtPoll.</p>"
+           "<p>If the password was wrong, this setup network <b>" + String(dynamicName) + "</b> comes back in about 20 seconds.</p>";
+  }
+  page.replace("%NEXT%", next);
+  portalServer.send(200, "text/html", page);
   delay(1500);
   ESP.restart();
 }
@@ -330,9 +406,10 @@ void handlePortalNotFound() {
 void runCaptivePortal() {
   Serial.println("[Captive] Starting open AP: " + String(dynamicName));
 
-  WiFi.mode(WIFI_AP);
+  WiFi.mode(WIFI_AP_STA);    // STA part only for the network list of the setup page
   WiFi.softAPConfig(AP_IP, AP_IP, AP_SUBNET);
   WiFi.softAP(dynamicName);  // no password = open network
+  WiFi.scanNetworks(true);
 
   Serial.println("[Captive] AP IP: " + WiFi.softAPIP().toString());
 
@@ -341,6 +418,7 @@ void runCaptivePortal() {
 
   portalServer.on("/",      HTTP_GET,  handlePortalRoot);
   portalServer.on("/save",  HTTP_POST, handlePortalSave);
+  portalServer.on("/scan",  HTTP_GET,  handlePortalScan);
   portalServer.onNotFound(handlePortalNotFound);
   portalServer.begin();
 
