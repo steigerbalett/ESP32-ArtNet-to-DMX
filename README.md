@@ -91,7 +91,7 @@ WIFI MODE SELECTION:
                        Fixed IP: 192.168.4.1 
 
   The choice is stored in NVS (Preferences). To change it later, 
-  press the BOOT button for > 3 s while the device is running, 
+  hold the BOOT button for > 3 s while the device is running,
   or send "reset-wifi\n" via Serial. The device will reboot into 
   the Captive Portal again. 
 
@@ -105,6 +105,13 @@ DEVICE PASSWORD (min. 8 characters, set in the portal):
   If the WiFi connection fails later (router off, power cut), the settings are kept
   and the device tries again every 30 s. The portal opens by itself only if the
   network was never reached after the setup (e.g. wrong WiFi password).
+
+STATUS PAGE:
+
+  In normal operation http://ESP-ArtNet-XXYYZZ.local (or the IP from the router,
+  http://192.168.4.1 in WIFI_MODE_AP) shows a read-only status page: ArtNet frames
+  per second for output A and B, network, last ArtNet frame, uptime and the RDM
+  devices with UID, DMX address and state. The same data as JSON: /status.json.
 
 RDM DISCOVERY:
 

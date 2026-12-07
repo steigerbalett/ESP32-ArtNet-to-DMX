@@ -135,6 +135,8 @@ ArtnetWifi artnet;
 
 unsigned long lastRdmDiscovery = 0;
 unsigned long lastArtnetFrame = 0;
+volatile uint32_t artnetFramesA = 0;   // ArtNet frames per output, for the status page
+volatile uint32_t artnetFramesB = 0;
 bool rdmInitDone = false;
 bool rdmDiscoverNow = false;
 
@@ -323,7 +325,7 @@ div{max-width:420px}h1{font-size:1.4rem;margin-bottom:8px;text-align:center}p{co
 b{color:#eee}</style></head>
 <body><div><h1>&#10003; Settings saved</h1><p style="text-align:center">The device is restarting&#8230;</p>
 %NEXT%
-<p>To change these settings later, hold the <b>BOOT</b> button for 3 seconds: this setup page opens again.</p></div></body>
+<p>To change these settings later, hold the <b>BOOT</b> button for 3 seconds while the device is running: this setup page opens again.</p></div></body>
 </html>
 )rawhtml";
 
@@ -384,11 +386,11 @@ void handlePortalSave() {
   String next;
   if (mode == "ap") {
     next = "<p>Connect to the WiFi <b>" + String(dynamicName) + "</b> with the device password. "
-           "Send ArtNet to <b>192.168.4.1</b>.</p>";
+           "Send ArtNet to <b>192.168.4.1</b>, the status page is <b>http://192.168.4.1</b>.</p>";
   } else {
     String n = ssid; n.replace("<", "&lt;");
     next = "<p>The device now joins <b>" + n + "</b>. Reconnect this phone or computer to that network. "
-           "The device is then <b>" + String(dynamicName) + ".local</b>; its IP address is also shown in your router. "
+           "Its status page is then <b>http://" + String(dynamicName) + ".local</b>; its IP address is also shown in your router. "
            "ArtNet controllers find it by ArtPoll.</p>"
            "<p>If the password was wrong, this setup network <b>" + String(dynamicName) + "</b> comes back in about 20 seconds.</p>";
   }
@@ -429,6 +431,135 @@ void runCaptivePortal() {
     dnsServer.processNextRequest();
     portalServer.handleClient();
   }
+}
+
+// ═══════════════════════════════════════════════════════════════
+//  STATUS PAGE (normal operation, read only)
+// ═══════════════════════════════════════════════════════════════
+// http://<name>.local/ or the IP: network, ArtNet frames per output, RDM devices.
+// Read only: nothing on it changes the device, so it needs no password.
+
+static const char STATUS_HTML[] PROGMEM = R"rawhtml(
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP32 ArtNet – Status</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,sans-serif;background:#111;color:#eee;padding:16px}
+  .wrap{max-width:900px;margin:0 auto}
+  h1{font-size:1.25rem;margin-bottom:4px}
+  .sub{color:#888;font-size:.85rem;margin-bottom:16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px;margin-bottom:12px}
+  .card{background:#1e1e1e;border:1px solid #333;border-radius:12px;padding:16px}
+  h2{font-size:1rem;margin-bottom:10px;color:#fff}
+  .row{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid #2a2a2a;font-size:.9rem}
+  .row:last-child{border-bottom:none}
+  .row span:first-child{color:#aaa}
+  .big{font-size:1.6rem;font-weight:600}
+  .ok{color:#4caf50}.idle{color:#888}.warn{color:#ff9800}
+  table{width:100%;border-collapse:collapse;font-size:.85rem}
+  th,td{text-align:left;padding:6px 4px;border-bottom:1px solid #2a2a2a}
+  th{color:#aaa;font-weight:500}
+  .hint{color:#888;font-size:.8rem;margin-top:10px;line-height:1.5}
+  code{background:#2a2a2a;padding:1px 4px;border-radius:4px}
+  @media(max-width:520px){table thead{display:none}table,tbody,tr,td{display:block}tr{border:1px solid #333;border-radius:8px;margin-bottom:8px;padding:4px 8px}
+    td{display:flex;justify-content:space-between;border-bottom:none;padding:3px 0}td::before{content:attr(data-l);color:#aaa}}
+</style>
+</head>
+<body><div class="wrap">
+<h1 translate="no" id="name">ESP32 ArtNet</h1>
+<p class="sub">ArtNet to DMX, status (updates every 2 seconds)</p>
+<div class="grid">
+  <div class="card"><h2>Output A</h2><div class="big" id="a">–</div><div class="row"><span>Universe</span><span id="ua" translate="no"></span></div><div class="row"><span>Frames</span><span id="fa" translate="no"></span></div></div>
+  <div class="card"><h2>Output B</h2><div class="big" id="b">–</div><div class="row"><span>Universe</span><span id="ub" translate="no"></span></div><div class="row"><span>Frames</span><span id="fb" translate="no"></span></div></div>
+  <div class="card"><h2>Network</h2><div id="net"></div></div>
+</div>
+<div class="card"><h2>RDM devices</h2><div id="rdm"><p class="hint">Loading ...</p></div>
+<p class="hint">The search runs every 15 seconds while no ArtNet arrives, so it does not disturb a running show.</p></div>
+<p class="hint">Change the WiFi: hold the BOOT button for 3 seconds, then connect to the network <code id="ap" translate="no"></code> and open <code>192.168.4.1</code>.
+Firmware update over the network: Arduino IDE or <code>espota</code>, with the device password<span id="ota"></span>.</p>
+</div>
+<script>
+var last=null;
+function esc(t){return String(t).replace(/[&<>"']/g,function(c){return '&#'+c.charCodeAt(0)+';';});}
+function dur(s){if(s<60)return s+' s';var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?d+' d '+h+' h':h?h+' h '+m+' min':m+' min '+(s%60)+' s';}
+function row(k,v){return '<div class="row"><span>'+k+'</span><span translate="no">'+v+'</span></div>';}
+function rate(k,d,t){if(!last)return '–';var dt=(t-last.t)/1000;var f=(d[k]-last.d[k])/dt;return f>0.05?'<span class="ok">'+f.toFixed(1)+' /s</span>':'<span class="idle">no data</span>';}
+function load(){fetch('/status.json',{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){
+  var t=Date.now();
+  document.getElementById('name').textContent=d.name;document.getElementById('ap').textContent=d.name;
+  document.getElementById('a').innerHTML=rate('framesA',d,t);document.getElementById('b').innerHTML=rate('framesB',d,t);
+  document.getElementById('ua').textContent=d.universeA;document.getElementById('ub').textContent=d.universeB;
+  document.getElementById('fa').textContent=d.framesA;document.getElementById('fb').textContent=d.framesB;
+  document.getElementById('net').innerHTML=row('Mode',d.mode)+(d.ssid?row('WiFi',esc(d.ssid)+' ('+d.rssi+' dBm)'):'')+row('IP',d.ip)+
+    (d.mode=='network'?row('Name',esc(d.name)+'.local'):'')+row('Last ArtNet',d.lastFrame<0?'never':dur(Math.floor(d.lastFrame/1000))+' ago')+row('Uptime',dur(d.uptime))+row('Free memory',Math.round(d.heap/1024)+' KB');
+  document.getElementById('ota').textContent=d.ota?'':' (not set yet: Serial "set-password <pw>" or the setup portal)';
+  document.getElementById('rdm').innerHTML=d.rdm.length?'<table><thead><tr><th>Output</th><th>UID</th><th>DMX address</th><th>Channels</th><th>Software</th><th>State</th></tr></thead><tbody>'+
+    d.rdm.map(function(x){return '<tr><td data-l="Output">'+x.port+'</td><td data-l="UID" translate="no">'+x.uid+'</td><td data-l="DMX address" translate="no">'+x.addr+'</td><td data-l="Channels" translate="no">'+x.footprint+'</td><td data-l="Software" translate="no">'+esc(x.sw)+'</td><td data-l="State">'+(x.active?'<span class="ok">online</span>':'<span class="warn">offline</span>')+'</td></tr>';}).join('')+'</tbody></table>'
+    :'<p class="hint">No RDM devices found.</p>';
+  last={t:t,d:d};
+}).catch(function(){document.getElementById('net').innerHTML=row('Connection','lost');});}
+load();setInterval(load,2000);
+</script>
+</body></html>
+)rawhtml";
+
+static bool statusOta = false;   // device password set (OTA possible), read once at start
+
+void handleStatusRoot() {
+  portalServer.sendHeader("Cache-Control", "no-cache");
+  portalServer.send_P(200, "text/html", STATUS_HTML);
+}
+
+static void statusRdm(String& j, const char* port, RdmDevice* devices, int count, bool& first) {
+  for (int i = 0; i < count; i++) {
+    char uid[24];
+    snprintf(uid, sizeof(uid), UIDSTR, UID2STR(devices[i].uid));
+    String sw;
+    for (const char* c = devices[i].swVersion; *c && sw.length() < 32; c++) {
+      if (*c >= 32 && *c != '"' && *c != '\\') sw += *c;   // label from the device: keep the JSON valid
+    }
+    j += first ? "" : ",";
+    first = false;
+    j += "{\"port\":\"" + String(port) + "\",\"uid\":\"" + uid + "\",\"addr\":" + String(devices[i].dmxAddress) +
+         ",\"footprint\":" + String(devices[i].footprint) + ",\"sw\":\"" + sw + "\",\"active\":" + (devices[i].active ? "true" : "false") + "}";
+  }
+}
+
+void handleStatusJson() {
+  bool sta = wifiMode == MODE_STA;
+  String ssid = sta ? WiFi.SSID() : String();
+  ssid.replace("\\", "\\\\");
+  ssid.replace("\"", "\\\"");
+  String j;
+  j.reserve(512 + 160 * (rdmCountA + rdmCountB));
+  j += "{\"name\":\"" + String(dynamicName) + "\",\"mode\":\"" + (sta ? "network" : "access point") + "\"";
+  j += ",\"ip\":\"" + (sta ? WiFi.localIP().toString() : WiFi.softAPIP().toString()) + "\"";
+  if (sta) j += ",\"ssid\":\"" + ssid + "\",\"rssi\":" + String(WiFi.RSSI());
+  j += ",\"uptime\":" + String(millis() / 1000) + ",\"heap\":" + String(ESP.getFreeHeap());
+  j += ",\"lastFrame\":" + String(lastArtnetFrame ? (long)(millis() - lastArtnetFrame) : -1L);
+  j += ",\"universeA\":" + String(startUniverse) + ",\"universeB\":" + String(startUniverse + 1);
+  j += ",\"framesA\":" + String(artnetFramesA) + ",\"framesB\":" + String(artnetFramesB);
+  j += ",\"ota\":" + String(statusOta ? "true" : "false");
+  j += ",\"rdm\":[";
+  bool first = true;
+  statusRdm(j, "A", rdmDevicesA, rdmCountA, first);
+  statusRdm(j, "B", rdmDevicesB, rdmCountB, first);
+  j += "]}";
+  portalServer.sendHeader("Cache-Control", "no-cache");
+  portalServer.send(200, "application/json", j);
+}
+
+void startStatusServer() {
+  statusOta = loadDevicePassword().length() > 0;
+  portalServer.on("/",            HTTP_GET, handleStatusRoot);
+  portalServer.on("/status.json", HTTP_GET, handleStatusJson);
+  portalServer.onNotFound([]() { portalServer.send(404, "text/plain", "Not found"); });
+  portalServer.begin();
+  Serial.println("[Web] Status page on port 80");
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -641,9 +772,11 @@ void onArtNetFrame(uint16_t universe, uint16_t numberOfChannels,
   if (universe == (uint16_t)startUniverse) {
     memcpy((void*)&dataA[1], dmxData, channels);
     dmxUpdateA = true;
+    artnetFramesA++;
   } else {
     memcpy((void*)&dataB[1], dmxData, channels);
     dmxUpdateB = true;
+    artnetFramesB++;
   }
 }
 
@@ -752,6 +885,9 @@ void setup() {
   artnet.setArtDmxCallback(onArtNetFrame);
   artnet.begin(dynamicName);
 
+  // ── Status page ──────────────────────────────────────────────
+  startStatusServer();
+
   // ── DMX driver (esp_dmx 4.1.0) ───────────────────────────────
   dmx_config_t config = DMX_CONFIG_DEFAULT;
   dmx_personality_t personalities[] = { {512, "Full Universe"} };
@@ -806,6 +942,26 @@ void loop() {
     }
   }
 
+  // ── BOOT button held for 3 s while running → setup portal ───
+  // (before only checked in the first second after a reset, hard to hit: holding BOOT
+  // during the reset itself starts the ESP32 download mode instead of the sketch)
+#if RESET_WIFI_PIN >= 0
+  {
+    static unsigned long bootPressed = 0;
+    if (digitalRead(RESET_WIFI_PIN) == LOW) {
+      if (!bootPressed) bootPressed = millis() | 1;
+      else if (millis() - bootPressed > 3000) {
+        Serial.println("[Button] BOOT held 3 s – resetting WiFi config, rebooting into portal...");
+        clearWifiConfig();
+        delay(500);
+        ESP.restart();
+      }
+    } else {
+      bootPressed = 0;
+    }
+  }
+#endif
+
   uint8_t storedMode = wifiMode;
 
   // ── WiFi reconnect (STA only) ────────────────────────────────
@@ -835,6 +991,7 @@ void loop() {
 
   // ── ArtNet ───────────────────────────────────────────────────
   artnet.read();
+  portalServer.handleClient();   // status page
 
   // ── DMX send ─────────────────────────────────────────────────
   if (dmxUpdateA) {
